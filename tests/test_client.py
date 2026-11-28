@@ -102,6 +102,29 @@ def test_download_document_raises_non_404_http_errors(tmp_path: Path) -> None:
         client.download_document("CH_BGE", "CH_BGE_001_example", tmp_path, formats=["json"])
 
 
+def test_download_document_preserves_json_and_pdf_and_skips_missing_formats(
+    tmp_path: Path,
+) -> None:
+    metadata = '{ "PDF": {"Datei": "Actual_Spider/doc.pdf"} }\n'
+    pdf = b"%PDF-1.7\n\xff"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/docs/doc.json":
+            return httpx.Response(200, text=metadata)
+        if request.url.path == "/docs/Actual_Spider/doc.pdf":
+            return httpx.Response(200, content=pdf)
+        assert request.url.path == "/docs/CH_BGE/doc.html"
+        return httpx.Response(404)
+
+    with EntscheidsucheClient(rate_limit_delay=0, transport=httpx.MockTransport(handler)) as client:
+        saved = client.download_document("CH_BGE", "doc", tmp_path, formats=["json", "html", "pdf"])
+
+    assert saved == {"json": tmp_path / "doc.json", "pdf": tmp_path / "doc.pdf"}
+    assert saved["json"].read_bytes() == metadata.encode("utf-8")
+    assert saved["pdf"].read_bytes() == pdf
+    assert not (tmp_path / "doc.html").exists()
+
+
 def test_get_blocklist_flattens_live_mapping_shape() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

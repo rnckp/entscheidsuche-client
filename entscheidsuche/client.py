@@ -126,17 +126,12 @@ class EntscheidsucheClient:
             time.sleep(self.rate_limit_delay - elapsed)
         self._last_request_time = time.monotonic()
 
-    def _get(self, url: str) -> httpx.Response:
-        """Make a rate-limited GET request."""
+    def _request(
+        self, method: str, url: str, *, json_data: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        """Make a rate-limited request."""
         self._rate_limit()
-        response = self._client.get(url)
-        response.raise_for_status()
-        return response
-
-    def _post(self, url: str, json_data: dict[str, Any]) -> httpx.Response:
-        """Make a rate-limited POST request."""
-        self._rate_limit()
-        response = self._client.post(url, json=json_data)
+        response = self._client.request(method, url, json=json_data)
         response.raise_for_status()
         return response
 
@@ -239,7 +234,7 @@ class EntscheidsucheClient:
         if sort_by:
             query_body["sort"] = [{sort_by: {"order": order}}]
 
-        response = self._post(self.search_url, query_body)
+        response = self._request("POST", self.search_url, json_data=query_body)
         return SearchResult.from_json(response.json(), docs_url=self.docs_url)
 
     def search_raw(self, query_body: dict[str, Any]) -> dict[str, Any]:
@@ -252,7 +247,7 @@ class EntscheidsucheClient:
         Returns:
             Raw JSON response from Elasticsearch.
         """
-        response = self._post(self.search_url, query_body)
+        response = self._request("POST", self.search_url, json_data=query_body)
         return response.json()
 
     # -------------------------------------------------------------------------
@@ -272,9 +267,12 @@ class EntscheidsucheClient:
         """
         _validate_identifier(spider, "spider")
         _validate_identifier(signatur, "signatur")
-        url = f"{self.docs_url}/{_quote_segment(signatur)}.json"
-        response = self._get(url)
+        response = self._get_document_metadata(signatur)
         return CaseDocument.from_json(response.json(), document_id=signatur, docs_url=self.docs_url)
+
+    def _get_document_metadata(self, signatur: str) -> httpx.Response:
+        url = f"{self.docs_url}/{_quote_segment(signatur)}.json"
+        return self._request("GET", url)
 
     def _document_path(self, spider: str, signatur: str, format_: str) -> str:
         document = self.get_document_json(spider, signatur)
@@ -299,7 +297,7 @@ class EntscheidsucheClient:
         _validate_identifier(signatur, "signatur")
         path = self._document_path(spider, signatur, "html")
         url = f"{self.docs_url}/{path}"
-        response = self._get(url)
+        response = self._request("GET", url)
         return response.text
 
     def get_document_pdf(self, spider: str, signatur: str) -> bytes:
@@ -317,7 +315,7 @@ class EntscheidsucheClient:
         _validate_identifier(signatur, "signatur")
         path = self._document_path(spider, signatur, "pdf")
         url = f"{self.docs_url}/{path}"
-        response = self._get(url)
+        response = self._request("GET", url)
         return response.content
 
     def download_document(
@@ -343,12 +341,13 @@ class EntscheidsucheClient:
         Returns:
             Dict mapping format to saved file path.
         """
-        if formats is None:
-            formats = list(self.config.default_download_formats)
+        requested_formats = (
+            self.config.default_download_formats if formats is None else tuple(formats)
+        )
 
         _validate_identifier(spider, "spider")
         safe_signatur = _validate_identifier(signatur, "signatur")
-        unsupported_formats = sorted(set(formats) - ALLOWED_DOCUMENT_FORMATS)
+        unsupported_formats = sorted(set(requested_formats) - ALLOWED_DOCUMENT_FORMATS)
         if unsupported_formats:
             raise ValueError(f"Unsupported document formats: {', '.join(unsupported_formats)}")
 
@@ -357,27 +356,23 @@ class EntscheidsucheClient:
 
         saved_files: dict[str, Path] = {}
 
-        for fmt in formats:
+        for fmt in requested_formats:
+            file_path = output_dir / f"{safe_signatur}.{fmt}"
             try:
-                if fmt == "json":
-                    url = f"{self.docs_url}/{_quote_segment(signatur)}.json"
-                    response = self._get(url)
-                    file_path = output_dir / f"{safe_signatur}.json"
-                    file_path.write_text(response.text, encoding="utf-8")
-                    saved_files["json"] = file_path
-                elif fmt == "html":
-                    content = self.get_document_html(spider, signatur)
-                    file_path = output_dir / f"{safe_signatur}.html"
+                if fmt == "pdf":
+                    file_path.write_bytes(self.get_document_pdf(spider, signatur))
+                else:
+                    content = (
+                        self._get_document_metadata(safe_signatur).text
+                        if fmt == "json"
+                        else self.get_document_html(spider, signatur)
+                    )
                     file_path.write_text(content, encoding="utf-8")
-                    saved_files["html"] = file_path
-                elif fmt == "pdf":
-                    content = self.get_document_pdf(spider, signatur)
-                    file_path = output_dir / f"{safe_signatur}.pdf"
-                    file_path.write_bytes(content)
-                    saved_files["pdf"] = file_path
             except httpx.HTTPStatusError as error:
                 if error.response.status_code != 404:
                     raise
+            else:
+                saved_files[fmt] = file_path
 
         return saved_files
 
@@ -397,7 +392,7 @@ class EntscheidsucheClient:
         """
         _validate_identifier(spider, "spider")
         url = f"{self.docs_url}/Index/{_quote_segment(spider)}/last"
-        response = self._get(url)
+        response = self._request("GET", url)
         return IndexFile.from_json(response.json(), spider)
 
     def get_jobs(self, spider: str) -> JobsFile:
@@ -412,7 +407,7 @@ class EntscheidsucheClient:
         """
         _validate_identifier(spider, "spider")
         url = f"{self.docs_url}/Jobs/{_quote_segment(spider)}/last"
-        response = self._get(url)
+        response = self._request("GET", url)
         return JobsFile.from_json(response.json(), spider)
 
     # -------------------------------------------------------------------------
@@ -421,7 +416,7 @@ class EntscheidsucheClient:
 
     def get_facets(self) -> dict[str, FacetNode]:
         """Get live canton/court/chamber labels and scraper mappings."""
-        response = self._get(f"{self.docs_url}/Facetten.json")
+        response = self._request("GET", f"{self.docs_url}/Facetten.json")
         return TypeAdapter(dict[str, FacetNode]).validate_python(response.json())
 
     def get_blocklist(self) -> list[str]:
@@ -432,7 +427,7 @@ class EntscheidsucheClient:
             List of blocked document signatures.
         """
         url = f"{self.docs_url}/Blockliste.json"
-        response = self._get(url)
+        response = self._request("GET", url)
         data = _BLOCKLIST.validate_python(response.json())
         if isinstance(data, list):
             return data
@@ -459,7 +454,7 @@ class EntscheidsucheClient:
         """
         _validate_identifier(spider, "spider")
         url = f"{self.docs_url}/{_quote_segment(spider)}/"
-        response = self._get(url)
+        response = self._request("GET", url)
         parser = _DirectoryListingParser()
         parser.feed(response.text)
         return sorted(set(parser.links))
@@ -476,7 +471,7 @@ class EntscheidsucheClient:
             List of sitemap URLs.
         """
         url = f"{self.base_url}/sitemapindex.xml"
-        response = self._get(url)
+        response = self._request("GET", url)
         root = ElementTree.fromstring(response.content)
         return [
             element.text for element in root.iter() if element.tag.endswith("loc") and element.text

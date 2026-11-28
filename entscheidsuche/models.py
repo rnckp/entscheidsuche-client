@@ -428,12 +428,12 @@ class SearchHit:
 
     def _content_path(self) -> str | None:
         """Extract a validated path only from the configured docs endpoint."""
-        if self.content_url:
-            prefix = f"{self.docs_url}/"
-            if self.content_url.startswith(prefix):
-                path = self.content_url.removeprefix(prefix)
-                validate_document_path(path)
-                return path
+        content_url = self.content_url
+        prefix = f"{self.docs_url}/"
+        if content_url and content_url.startswith(prefix):
+            path = content_url.removeprefix(prefix)
+            validate_document_path(path)
+            return path
         return None
 
     @property

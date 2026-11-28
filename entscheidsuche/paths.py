@@ -24,13 +24,14 @@ def quote_segment(value: str) -> str:
 def validate_document_path(value: str) -> str:
     """Constrain remote metadata to a relative path below the docs endpoint."""
     decoded = unquote(value)
+    parts = decoded.split("/")
     if (
         any(character in decoded for character in "\\?#:%")
         or any(ord(character) < 32 or ord(character) == 127 for character in decoded)
-        or any(part in {"", ".", ".."} for part in decoded.split("/"))
+        or any(part in {"", ".", ".."} for part in parts)
     ):
         raise ValueError("Invalid document path in metadata")
-    return "/".join(quote_segment(part) for part in decoded.split("/"))
+    return "/".join(quote_segment(part) for part in parts)
 
 
 def document_url(docs_url: str, path: str) -> str:
